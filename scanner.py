@@ -20,7 +20,7 @@ for t in tickers:
     if float(t.get("volume_24h_quote") or 0) < 5000000: continue
     funding=float(t.get("funding_rate") or 0)
     price=float(t["last"])
-    if not ((0 <= funding <= 0.00015) or abs(funding) >= 0.001): continue
+    if not (0 <= funding <= 0.00015): continue
     try:
         stats=get("/futures/usdt/contract_stats",{"contract":sym,"interval":"1h","limit":13})
         kl=get("/futures/usdt/candlesticks",{"contract":sym,"interval":"1h","limit":13})
@@ -34,13 +34,6 @@ for t in tickers:
     highs=[float(k["h"]) for k in kl]; lows=[float(k["l"]) for k in kl]
     range12=(max(highs)-min(lows))/min(lows)*100
     price_1h=(float(kl[-1]["c"])-float(kl[-2]["c"]))/float(kl[-2]["c"])*100
-    kind=None
-    if 0 <= funding <= 0.00015 and range12 < 7 and oi_chg_1h >= 5 and abs(price_1h) < 3:
-        kind="FOF IGNITION"
-    elif funding <= -0.001 and range12 < 7 and oi_chg_12h <= 2:
-        kind="EFOP PUMP"
-    elif funding >= 0.001 and range12 < 7 and oi_chg_12h <= 2:
-        kind="EFOP DUMP"
-    if kind:
-        alerts.append(f"{kind} {sym}\nPrice: {price}\nFunding: {funding*100:.4f}%\nOI 1h: {oi_chg_1h:.2f}% | OI 12h: {oi_chg_12h:.2f}%\nRange 12h: {range12:.2f}%\nSupport: {min(lows)} | Resistance: {max(highs)}")
-send("\n\n".join(alerts) if alerts else "No FOF/EFOP coin now")
+    if range12 < 7 and oi_chg_1h >= 5 and abs(price_1h) < 3:
+        alerts.append(f"FOF IGNITION {sym}\nPrice: {price}\nFunding: {funding*100:.4f}%\nOI 1h: {oi_chg_1h:.2f}% | OI 12h: {oi_chg_12h:.2f}%\nRange 12h: {range12:.2f}%\nSupport: {min(lows)} | Resistance: {max(highs)}")
+send("\n\n".join(alerts) if alerts else "No FOF coin now")
