@@ -1,4 +1,4 @@
-import os, json, urllib.request, urllib.parse
+import os, json, urllib.request, urllib.parse, statistics
 BASE="https://api.gateio.ws/api/v4"
 BLOCK={"CL","SKHY","XAUT","SPCX","NVDA","SNDK","XAU","QQQ","BZ","MU","TSLA","AAPL","MSFT","AMZN","META","GOOGL","COIN","MSTR","SPY","XAG","USOIL","UKOIL","NGAS"}
 def get(path, params=None):
@@ -14,13 +14,12 @@ def send(msg):
         data=urllib.parse.urlencode({"chat_id":chat,"text":msg}).encode()
         urllib.request.urlopen(f"https://api.telegram.org/bot{token}/sendMessage", data=data, timeout=20)
 tickers=get("/futures/usdt/tickers")
-results=[]
+alerts=[]
 for t in tickers:
     sym=t["contract"]
     if not sym.endswith("_USDT"): continue
     if sym.replace("_USDT","") in BLOCK: continue
-    vol=float(t.get("volume_24h_quote") or 0)
-    if vol < 3000000: continue
+    if float(t.get("volume_24h_quote") or 0) < 3000000: continue
     funding=float(t.get("funding_rate") or 0)
     price=float(t["last"])
     if not (0 < funding <= 0.00005): continue
@@ -39,23 +38,21 @@ for t in tickers:
         if -20 <= chg <= 0.5: oi_hours=h; oi_chg=chg
         else: break
     if oi_hours < 12: continue
-    last48=kl[-48:]; prev48=kl[-96:-48]
+    last48=kl[-48:]
     highs=[float(k["h"]) for k in last48]; lows=[float(k["l"]) for k in last48]
-    closes=[float(k["c"]) for k in kl]
+    closes48=[float(k["c"]) for k in last48]
     range12=(max(highs)-min(lows))/min(lows)*100
-    price_chg=(closes[-1]-closes[-48])/closes[-48]*100
-    candle_avg=sum((float(k["h"])-float(k["l"]))/float(k["l"])*100 for k in last48)/48
+    candle_sizes=[(float(k["h"])-float(k["l"]))/float(k["l"])*100 for k in last48]
+    candle_avg=sum(candle_sizes)/48; candle_max=max(candle_sizes)
+    deviation=statistics.pstdev(closes48)/price*100
     hi72=max(float(k["h"]) for k in kl); lo72=min(float(k["l"]) for k in kl)
     position=(price-lo72)/(hi72-lo72)*100 if hi72>lo72 else 100
-    vol_recent=sum(float(k["v"]) for k in last48); vol_prev=sum(float(k["v"]) for k in prev48)
-    vol_ratio=vol_recent/vol_prev if vol_prev else 9
     hi,lo=highs[-1],lows[-1]; base_candles=0
     for k in reversed(kl):
         hi=max(hi,float(k["h"])); lo=min(lo,float(k["l"]))
-        if (hi-lo)/lo*100 >= 4: break
+        if (hi-lo)/lo*100 >= 3: break
         base_candles+=1
     base_hours=base_candles/4
-    score=sum([range12<4, candle_avg<0.35, abs(price_chg)<2, position<35, vol_ratio<0.8, base_hours>=12])
-    results.append((score,-range12,f"Score {score}/6 {sym}\nPrice: {price} | Funding: {funding*100:.4f}%\nFlatline: {base_hours:.1f}h | OI flat/down at least {oi_hours}h ({oi_chg:.2f}%)\nRange12: {range12:.2f}% | Candle: {candle_avg:.2f}% | Price12: {price_chg:.2f}%\nBottom position: {position:.0f}% | Volume ratio: {vol_ratio:.2f}"))
-results.sort(reverse=True)
-send("\n\n".join(r[2] for r in results[:5]) if results else "No coin pass funding + OI at least 12h")
+    if base_hours>=12 and range12<2.5 and candle_avg<0.22 and candle_max<0.7 and deviation<0.45 and position<40:
+        alerts.append(f"FOF FLATLINE BOTTOM {sym}\nPrice: {price}\nFlatline: {base_hours:.1f}h (at least 12h)\nFunding: {funding*100:.4f}%\nOI flat/down: at least {oi_hours}h ({oi_chg:.2f}%)\nRange12: {range12:.2f}% | Candle avg: {candle_avg:.2f}% | Max candle: {candle_max:.2f}%\nDeviation: {deviation:.2f}% | Bottom position: {position:.0f}%\nSupport: {min(lows)} | Top of base: {max(highs)}")
+send("\n\n".join(alerts) if alerts else "No true flatline coin now. Scanner correct, wait next run.")
