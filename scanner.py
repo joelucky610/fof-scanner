@@ -13,10 +13,6 @@ def send(msg):
     if token and chat:
         data=urllib.parse.urlencode({"chat_id":chat,"text":msg}).encode()
         urllib.request.urlopen(f"https://api.telegram.org/bot{token}/sendMessage", data=data, timeout=20)
-def ema(vals,n):
-    k=2/(n+1); e=vals[0]
-    for v in vals[1:]: e=v*k+e*(1-k)
-    return e
 tickers=get("/futures/usdt/tickers")
 alerts=[]
 for t in tickers:
@@ -29,29 +25,39 @@ for t in tickers:
     price=float(t["last"])
     if not (0 < funding <= 0.00005): continue
     try:
-        stats=get("/futures/usdt/contract_stats",{"contract":sym,"interval":"1h","limit":13})
+        stats=get("/futures/usdt/contract_stats",{"contract":sym,"interval":"1h","limit":73})
         kl=get("/futures/usdt/candlesticks",{"contract":sym,"interval":"15m","limit":288})
     except Exception:
         continue
-    if len(stats)<13 or len(kl)<112: continue
-    oi_now=float(stats[-1]["open_interest"]); oi_12h=float(stats[0]["open_interest"])
-    if oi_12h==0: continue
-    oi_chg=(oi_now-oi_12h)/oi_12h*100
-    last48=kl[-48:]
+    if len(stats)<13 or len(kl)<160: continue
+    oi_now=float(stats[-1]["open_interest"])
+    oi_hours=0; oi_chg=0
+    for h in range(12,73,6):
+        if len(stats)<=h: break
+        oi_then=float(stats[-1-h]["open_interest"])
+        if oi_then==0: break
+        chg=(oi_now-oi_then)/oi_then*100
+        if -20 <= chg <= 0.5:
+            oi_hours=h; oi_chg=chg
+        else:
+            break
+    if oi_hours < 12: continue
+    last48=kl[-48:]; prev48=kl[-96:-48]
     highs=[float(k["h"]) for k in last48]; lows=[float(k["l"]) for k in last48]
     closes=[float(k["c"]) for k in kl]
-    resistance=max(highs); support=min(lows)
-    range12=(resistance-support)/support*100
-    dist=(resistance-price)/price*100
+    range12=(max(highs)-min(lows))/min(lows)*100
     price_chg=(closes[-1]-closes[-48])/closes[-48]*100
-    e7,e14,e28=ema(closes,7),ema(closes,14),ema(closes,28)
-    ema_spread=(max(e7,e14,e28)-min(e7,e14,e28))/price*100
+    candle_avg=sum((float(k["h"])-float(k["l"]))/float(k["l"])*100 for k in last48)/48
+    hi72=max(float(k["h"]) for k in kl); lo72=min(float(k["l"]) for k in kl)
+    position=(price-lo72)/(hi72-lo72)*100 if hi72>lo72 else 100
+    vol_recent=sum(float(k["v"]) for k in last48); vol_prev=sum(float(k["v"]) for k in prev48)
+    vol_ratio=vol_recent/vol_prev if vol_prev else 9
     hi,lo=highs[-1],lows[-1]; base_candles=0
     for k in reversed(kl):
         hi=max(hi,float(k["h"])); lo=min(lo,float(k["l"]))
-        if (hi-lo)/lo*100 >= 7: break
+        if (hi-lo)/lo*100 >= 4: break
         base_candles+=1
     base_hours=base_candles/4
-    if base_hours>=12 and range12<7 and abs(price_chg)<3 and -15<=oi_chg<=0.5 and 0<=dist<=3.5 and ema_spread<1.2:
-        alerts.append(f"FOF DEAD BASE {sym}\nPrice: {price}\nBase duration: {base_hours:.1f}h (at least 12h)\nFunding: {funding*100:.4f}%\nOI flat/down 12h: {oi_chg:.2f}%\nRange 12h: {range12:.2f}% | Price 12h: {price_chg:.2f}%\nEMA spread: {ema_spread:.2f}%\nSupport: {support} | Resistance: {resistance} ({dist:.2f}% away)\nTurnover 24h: {vol/1000000:.1f}M")
-send("\n\n".join(alerts) if alerts else "No dead base coin now")
+    if base_hours>=12 and range12<4 and abs(price_chg)<2 and candle_avg<0.35 and position<35 and vol_ratio<0.8:
+        alerts.append(f"FOF FLATLINE BOTTOM {sym}\nPrice: {price}\nFlatline duration: {base_hours:.1f}h (at least 12h)\nFunding: {funding*100:.4f}%\nOI flat/down: at least {oi_hours}h, change {oi_chg:.2f}%\nRange 12h: {range12:.2f}% | Candle avg: {candle_avg:.2f}%\nBottom position 72h: {position:.0f}% | Volume ratio: {vol_ratio:.2f}\nSupport: {min(lows)} | Top of base: {max(highs)}")
+send("\n\n".join(alerts) if alerts else "No flatline bottom coin now")
