@@ -14,7 +14,7 @@ def send(msg):
         data=urllib.parse.urlencode({"chat_id":chat,"text":msg}).encode()
         urllib.request.urlopen(f"https://api.telegram.org/bot{token}/sendMessage", data=data, timeout=20)
 tickers=get("/futures/usdt/tickers")
-alerts=[]
+results=[]
 for t in tickers:
     sym=t["contract"]
     if not sym.endswith("_USDT"): continue
@@ -30,17 +30,14 @@ for t in tickers:
     except Exception:
         continue
     if len(stats)<13 or len(kl)<160: continue
-    oi_now=float(stats[-1]["open_interest"])
-    oi_hours=0; oi_chg=0
+    oi_now=float(stats[-1]["open_interest"]); oi_hours=0; oi_chg=0
     for h in range(12,73,6):
         if len(stats)<=h: break
         oi_then=float(stats[-1-h]["open_interest"])
         if oi_then==0: break
         chg=(oi_now-oi_then)/oi_then*100
-        if -20 <= chg <= 0.5:
-            oi_hours=h; oi_chg=chg
-        else:
-            break
+        if -20 <= chg <= 0.5: oi_hours=h; oi_chg=chg
+        else: break
     if oi_hours < 12: continue
     last48=kl[-48:]; prev48=kl[-96:-48]
     highs=[float(k["h"]) for k in last48]; lows=[float(k["l"]) for k in last48]
@@ -58,6 +55,7 @@ for t in tickers:
         if (hi-lo)/lo*100 >= 4: break
         base_candles+=1
     base_hours=base_candles/4
-    if base_hours>=12 and range12<4 and abs(price_chg)<2 and candle_avg<0.35 and position<35 and vol_ratio<0.8:
-        alerts.append(f"FOF FLATLINE BOTTOM {sym}\nPrice: {price}\nFlatline duration: {base_hours:.1f}h (at least 12h)\nFunding: {funding*100:.4f}%\nOI flat/down: at least {oi_hours}h, change {oi_chg:.2f}%\nRange 12h: {range12:.2f}% | Candle avg: {candle_avg:.2f}%\nBottom position 72h: {position:.0f}% | Volume ratio: {vol_ratio:.2f}\nSupport: {min(lows)} | Top of base: {max(highs)}")
-send("\n\n".join(alerts) if alerts else "No flatline bottom coin now")
+    score=sum([range12<4, candle_avg<0.35, abs(price_chg)<2, position<35, vol_ratio<0.8, base_hours>=12])
+    results.append((score,-range12,f"Score {score}/6 {sym}\nPrice: {price} | Funding: {funding*100:.4f}%\nFlatline: {base_hours:.1f}h | OI flat/down at least {oi_hours}h ({oi_chg:.2f}%)\nRange12: {range12:.2f}% | Candle: {candle_avg:.2f}% | Price12: {price_chg:.2f}%\nBottom position: {position:.0f}% | Volume ratio: {vol_ratio:.2f}"))
+results.sort(reverse=True)
+send("\n\n".join(r[2] for r in results[:5]) if results else "No coin pass funding + OI at least 12h")
