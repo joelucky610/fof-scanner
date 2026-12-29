@@ -13,29 +13,45 @@ def send(msg):
     if token and chat:
         data=urllib.parse.urlencode({"chat_id":chat,"text":msg}).encode()
         urllib.request.urlopen(f"https://api.telegram.org/bot{token}/sendMessage", data=data, timeout=20)
+def ema(vals,n):
+    k=2/(n+1); e=vals[0]
+    for v in vals[1:]: e=v*k+e*(1-k)
+    return e
 tickers=get("/futures/usdt/tickers")
 alerts=[]
 for t in tickers:
     sym=t["contract"]
     if not sym.endswith("_USDT"): continue
     if sym.replace("_USDT","") in BLOCK: continue
-    if float(t.get("volume_24h_quote") or 0) < 5000000: continue
+    vol=float(t.get("volume_24h_quote") or 0)
+    if vol < 3000000: continue
     funding=float(t.get("funding_rate") or 0)
     price=float(t["last"])
     if not (0 < funding <= 0.00005): continue
     try:
         stats=get("/futures/usdt/contract_stats",{"contract":sym,"interval":"1h","limit":13})
-        kl=get("/futures/usdt/candlesticks",{"contract":sym,"interval":"1h","limit":13})
+        kl=get("/futures/usdt/candlesticks",{"contract":sym,"interval":"15m","limit":288})
     except Exception:
         continue
-    if len(stats)<13 or len(kl)<13: continue
+    if len(stats)<13 or len(kl)<112: continue
     oi_now=float(stats[-1]["open_interest"]); oi_12h=float(stats[0]["open_interest"])
     if oi_12h==0: continue
-    oi_chg_12h=(oi_now-oi_12h)/oi_12h*100
-    highs=[float(k["h"]) for k in kl]; lows=[float(k["l"]) for k in kl]
-    range12=(max(highs)-min(lows))/min(lows)*100
-    price_chg_12h=(float(kl[-1]["c"])-float(kl[0]["o"]))/float(kl[0]["o"])*100
-    price_1h=(float(kl[-1]["c"])-float(kl[-2]["c"]))/float(kl[-2]["c"])*100
-    if range12 < 5 and abs(price_chg_12h) < 2.5 and -15 <= oi_chg_12h <= 2 and abs(price_1h) < 3:
-        alerts.append(f"FOF WATCHLIST {sym}\nPrice: {price}\nFunding: {funding*100:.4f}%\nOI 12h: {oi_chg_12h:.2f}%\nRange 12h: {range12:.2f}% | Price 12h: {price_chg_12h:.2f}%\nSupport: {min(lows)} | Resistance: {max(highs)}")
-send("\n\n".join(alerts) if alerts else "No FOF watchlist coin now")
+    oi_chg=(oi_now-oi_12h)/oi_12h*100
+    last48=kl[-48:]
+    highs=[float(k["h"]) for k in last48]; lows=[float(k["l"]) for k in last48]
+    closes=[float(k["c"]) for k in kl]
+    resistance=max(highs); support=min(lows)
+    range12=(resistance-support)/support*100
+    dist=(resistance-price)/price*100
+    price_chg=(closes[-1]-closes[-48])/closes[-48]*100
+    e7,e14,e28=ema(closes,7),ema(closes,14),ema(closes,28)
+    ema_spread=(max(e7,e14,e28)-min(e7,e14,e28))/price*100
+    hi,lo=highs[-1],lows[-1]; base_candles=0
+    for k in reversed(kl):
+        hi=max(hi,float(k["h"])); lo=min(lo,float(k["l"]))
+        if (hi-lo)/lo*100 >= 7: break
+        base_candles+=1
+    base_hours=base_candles/4
+    if base_hours>=12 and range12<7 and abs(price_chg)<3 and -15<=oi_chg<=0.5 and 0<=dist<=3.5 and ema_spread<1.2:
+        alerts.append(f"FOF DEAD BASE {sym}\nPrice: {price}\nBase duration: {base_hours:.1f}h (at least 12h)\nFunding: {funding*100:.4f}%\nOI flat/down 12h: {oi_chg:.2f}%\nRange 12h: {range12:.2f}% | Price 12h: {price_chg:.2f}%\nEMA spread: {ema_spread:.2f}%\nSupport: {support} | Resistance: {resistance} ({dist:.2f}% away)\nTurnover 24h: {vol/1000000:.1f}M")
+send("\n\n".join(alerts) if alerts else "No dead base coin now")
