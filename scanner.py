@@ -1,58 +1,55 @@
-import os, json, urllib.request, urllib.parse, statistics
-BASE="https://api.gateio.ws/api/v4"
-BLOCK={"CL","SKHY","XAUT","SPCX","NVDA","SNDK","XAU","QQQ","BZ","MU","TSLA","AAPL","MSFT","AMZN","META","GOOGL","COIN","MSTR","SPY","XAG","USOIL","UKOIL","NGAS"}
-def get(path, params=None):
-    url=BASE+path
-    if params: url+="?"+urllib.parse.urlencode(params)
-    req=urllib.request.Request(url, headers={"User-Agent":"Mozilla/5.0","Accept":"application/json"})
+import json, os, urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
+BASE = "https://api.bybit.com"
+
+def get(path):
+    req = urllib.request.Request(BASE + path, headers={"User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(req, timeout=20) as r:
-        return json.load(r)
-def send(msg):
-    print(msg)
-    token=os.getenv("TELEGRAM_TOKEN"); chat=os.getenv("TELEGRAM_CHAT_ID")
-    if token and chat:
-        data=urllib.parse.urlencode({"chat_id":chat,"text":msg}).encode()
-        urllib.request.urlopen(f"https://api.telegram.org/bot{token}/sendMessage", data=data, timeout=20)
-tickers=get("/futures/usdt/tickers")
-alerts=[]
-for t in tickers:
-    sym=t["contract"]
-    if not sym.endswith("_USDT"): continue
-    if sym.replace("_USDT","") in BLOCK: continue
-    if float(t.get("volume_24h_quote") or 0) < 3000000: continue
-    funding=float(t.get("funding_rate") or 0)
-    price=float(t["last"])
-    if not (0 < funding <= 0.00005): continue
+        return json.load(r)["result"]["list"]
+
+def check(t):
+    s = t["symbol"]
     try:
-        stats=get("/futures/usdt/contract_stats",{"contract":sym,"interval":"1h","limit":73})
-        kl=get("/futures/usdt/candlesticks",{"contract":sym,"interval":"15m","limit":288})
+        k = get(f"/v5/market/kline?category=linear&symbol={s}&interval=15&limit=48")
+        if len(k) < 48: return None
+        highs = [float(x[2]) for x in k]; lows = [float(x[3]) for x in k]
+        closes = [float(x[4]) for x in k]
+        price_range = (max(highs) - min(lows)) / min(lows) * 100
+        drift = abs(closes[0] - closes[-1]) / closes[-1] * 100
+        if price_range > 4 or drift > 2.5: return None
+
+        oi = get(f"/v5/market/open-interest?category=linear&symbol={s}&intervalTime=1h&limit=24")
+        if len(oi) < 20: return None
+        vals = [float(x["openInterest"]) for x in oi]
+        oi_range = (max(vals) - min(vals)) / (sum(vals)/len(vals)) * 100
+        if oi_range > 10: return None
+
+        return (price_range + oi_range, s, float(t["lastPrice"]),
+                float(t["price24hPcnt"])*100, price_range, oi_range, vals[0])
     except Exception:
-        continue
-    if len(stats)<13 or len(kl)<160: continue
-    oi_now=float(stats[-1]["open_interest"]); oi_hours=0; oi_chg=0
-    for h in range(12,73,6):
-        if len(stats)<=h: break
-        oi_then=float(stats[-1-h]["open_interest"])
-        if oi_then==0: break
-        chg=(oi_now-oi_then)/oi_then*100
-        if -20 <= chg <= 0.5: oi_hours=h; oi_chg=chg
-        else: break
-    if oi_hours < 12: continue
-    last48=kl[-48:]
-    highs=[float(k["h"]) for k in last48]; lows=[float(k["l"]) for k in last48]
-    closes48=[float(k["c"]) for k in last48]
-    range12=(max(highs)-min(lows))/min(lows)*100
-    candle_sizes=[(float(k["h"])-float(k["l"]))/float(k["l"])*100 for k in last48]
-    candle_avg=sum(candle_sizes)/48; candle_max=max(candle_sizes)
-    deviation=statistics.pstdev(closes48)/price*100
-    hi72=max(float(k["h"]) for k in kl); lo72=min(float(k["l"]) for k in kl)
-    position=(price-lo72)/(hi72-lo72)*100 if hi72>lo72 else 100
-    hi,lo=highs[-1],lows[-1]; base_candles=0
-    for k in reversed(kl):
-        hi=max(hi,float(k["h"])); lo=min(lo,float(k["l"]))
-        if (hi-lo)/lo*100 >= 3: break
-        base_candles+=1
-    base_hours=base_candles/4
-    if base_hours>=12 and range12<2.5 and candle_avg<0.22 and candle_max<0.7 and deviation<0.45 and position<40:
-        alerts.append(f"FOF FLATLINE BOTTOM {sym}\nPrice: {price}\nFlatline: {base_hours:.1f}h (at least 12h)\nFunding: {funding*100:.4f}%\nOI flat/down: at least {oi_hours}h ({oi_chg:.2f}%)\nRange12: {range12:.2f}% | Candle avg: {candle_avg:.2f}% | Max candle: {candle_max:.2f}%\nDeviation: {deviation:.2f}% | Bottom position: {position:.0f}%\nSupport: {min(lows)} | Top of base: {max(highs)}")
-send("\n\n".join(alerts) if alerts else "No true flatline coin now. Scanner correct, wait next run.")
+        return None
+
+tickers = get("/v5/market/tickers?category=linear")
+cands = [t for t in tickers if t["symbol"].endswith("USDT")
+         and -3 <= float(t["price24hPcnt"])*100 <= 3
+         and 50000 <= float(t["turnover24h"]) <= 5000000]
+
+with ThreadPoolExecutor(max_workers=10) as ex:
+    found = sorted([x for x in ex.map(check, cands) if x])
+
+if found:
+    lines = ["FLAT PRICE + FLAT OI FOUND:"]
+    for _, s, p, ch, pr, oir, oi in found[:10]:
+        lines.append(f"{s} ${p} | 24h {ch:+.2f}% | price range {pr:.2f}% | OI range {oir:.2f}% | OI {oi:,.0f}")
+    msg = "\n".join(lines)
+else:
+    msg = "No flat price + flat OI coin found."
+print(msg)
+
+token, chat = os.getenv("TELEGRAM_TOKEN"), os.getenv("TELEGRAM_CHAT_ID")
+if token and chat:
+    data = json.dumps({"chat_id": chat, "text": msg}).encode()
+    req = urllib.request.Request(f"https://api.telegram.org/bot{token}/sendMessage",
+        data=data, headers={"Content-Type": "application/json"})
+    urllib.request.urlopen(req, timeout=20)
