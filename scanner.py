@@ -3,20 +3,15 @@ from concurrent.futures import ThreadPoolExecutor
 
 BASE = "https://api.gateio.ws/api/v4"
 
-# Stock, oil, gold, forex, index tokens - REMOVE
-BLACKLIST = {
-"NOK","TENCENT","ASML","HYUNDAI","MSFT","NFLX","AAPL","TSLA","NVDA","AMZN",
-"GOOGL","GOOG","META","AMD","INTC","MU","QCOM","AVGO","PLTR","COIN","MSTR",
-"HOOD","BABA","TSM","ORCL","CRM","ADBE","PYPL","UBER","ABNB","SHOP","SQ",
-"XAU","XAG","GOLD","SILVER","WTI","BRENT","OIL","NATGAS","COPPER","USOIL","UKOIL",
-"SPX","NDX","DJI","US30","US500","NAS100","EUR","GBP","JPY","AUD","CAD","CHF",
-"HK50","JP225","GER40","UK100","A50","CHINA50"
-}
-
 def get(path):
     req = urllib.request.Request(BASE + path, headers={"User-Agent":"Mozilla/5.0","Accept":"application/json"})
     with urllib.request.urlopen(req, timeout=20) as r:
         return json.load(r)
+
+# Only real crypto: coin must exist for Gate.io SPOT market
+spot_pairs = get("/spot/currency_pairs")
+CRYPTO = {p["base"] for p in spot_pairs if p.get("quote") == "USDT" and p.get("trade_status") == "tradable"}
+print(f"Loaded {len(CRYPTO)} spot crypto coins")
 
 def check(t):
     s = t["contract"]
@@ -44,9 +39,9 @@ cands=[]
 for t in tickers:
     try:
         name=t["contract"].replace("_USDT","")
+        if name not in CRYPTO: continue
         ch=float(t["change_percentage"])
         vol=float(t.get("volume_24h_quote") or t.get("quote_volume") or 0)
-        if name in BLACKLIST: continue
         if t["contract"].endswith("_USDT") and -3<=ch<=3 and 50000<=vol<=5000000:
             cands.append(t)
     except Exception:
